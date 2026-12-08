@@ -1,6 +1,9 @@
+import { createTestingPinia } from '@pinia/testing'
+import { setActivePinia } from 'pinia'
 import { nextTick, ref } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type { ComfyCommand } from '@/stores/commandStore'
 import { useSidebarTabStore } from '@/stores/workspace/sidebarTabStore'
 
 const {
@@ -8,17 +11,21 @@ const {
   mockRegisterCommand,
   mockRegisterCommands,
   mockBrowseModelAssets,
+  mockT,
+  mockTe,
   registeredCommands,
   commandStoreCommands
 } = vi.hoisted(() => {
-  const registeredCommands: { id: string; function: () => unknown }[] = []
+  const registeredCommands: ComfyCommand[] = []
   return {
     mockGetSetting: vi.fn(),
-    mockRegisterCommand: vi.fn((command) => registeredCommands.push(command)),
+    mockRegisterCommand: vi.fn(),
     mockRegisterCommands: vi.fn(),
     mockBrowseModelAssets: vi.fn(),
+    mockT: vi.fn(),
+    mockTe: vi.fn(),
     registeredCommands,
-    commandStoreCommands: [] as { id: string; function: () => unknown }[]
+    commandStoreCommands: [] as ComfyCommand[]
   }
 })
 
@@ -42,8 +49,8 @@ vi.mock('@/stores/menuItemStore', () => ({
 }))
 
 vi.mock('@/i18n', () => ({
-  t: (key: string) => key,
-  te: () => false
+  t: mockT,
+  te: mockTe
 }))
 
 vi.mock('@/composables/sidebarTabs/useAssetsSidebarTab', () => ({
@@ -105,8 +112,14 @@ vi.mock('@/platform/workflow/management/composables/useAppsSidebarTab', () => ({
 
 describe('useSidebarTabStore', () => {
   beforeEach(() => {
+    setActivePinia(createTestingPinia({ stubActions: false }))
     registeredCommands.length = 0
     commandStoreCommands.length = 0
+    mockRegisterCommand.mockImplementation((command) =>
+      registeredCommands.push(command)
+    )
+    mockT.mockImplementation((key: string) => `translated:${key}`)
+    mockTe.mockReturnValue(false)
   })
 
   const toggleModelLibrary = async () => {
@@ -233,5 +246,82 @@ describe('useSidebarTabStore', () => {
       expect(store.activeSidebarTabId).toBe('model-library')
       expect(mockBrowseModelAssets).not.toHaveBeenCalled()
     })
+  })
+
+  it('registers command metadata and toggles a custom sidebar tab', async () => {
+    mockTe.mockImplementation((key: string) => key === 'custom.title')
+    const store = useSidebarTabStore()
+    store.registerSidebarTab({
+      id: 'custom',
+      title: 'custom.title',
+      tooltip: 'custom.tooltip',
+      icon: { render: () => null },
+      type: 'vue',
+      component: {}
+    })
+
+    const command = registeredCommands[0]
+    if (
+      typeof command.label !== 'function' ||
+      typeof command.menubarLabel !== 'function' ||
+      !command.active
+    ) {
+      throw new Error('expected dynamic command metadata')
+    }
+    expect(command.icon).toBeUndefined()
+    expect(command.label()).toBe('Toggle translated:custom.title Sidebar')
+    expect(command.tooltip).toBe('custom.tooltip')
+    expect(command.menubarLabel()).toBe('custom.title')
+
+    await command.function()
+    expect(store.activeSidebarTabId).toBe('custom')
+    expect(command.active()).toBe(true)
+
+    await command.function()
+    expect(store.activeSidebarTabId).toBeNull()
+  })
+
+  it('uses translated menubar labels for known core tabs', () => {
+    mockTe.mockImplementation((key: string) => key === 'sideToolbar.assets')
+    const store = useSidebarTabStore()
+    store.registerSidebarTab({
+      id: 'assets',
+      title: 'assets',
+      type: 'vue',
+      component: {}
+    })
+
+    const { menubarLabel } = registeredCommands[0]
+    if (typeof menubarLabel !== 'function') {
+      throw new Error('expected a dynamic menubar label')
+    }
+    expect(menubarLabel()).toBe('translated:sideToolbar.assets')
+  })
+
+  it('destroys custom tabs and clears active state on unregister', () => {
+    const destroy = vi.fn()
+    const store = useSidebarTabStore()
+    store.registerSidebarTab({
+      id: 'custom',
+      title: 'Custom',
+      type: 'custom',
+      render: vi.fn(),
+      destroy
+    })
+    store.toggleSidebarTab('custom')
+
+    store.unregisterSidebarTab('custom')
+
+    expect(destroy).toHaveBeenCalledOnce()
+    expect(store.sidebarTabs).toHaveLength(0)
+    expect(store.activeSidebarTabId).toBeNull()
+  })
+
+  it('ignores unregister requests for missing tabs', () => {
+    const store = useSidebarTabStore()
+
+    store.unregisterSidebarTab('missing')
+
+    expect(store.sidebarTabs).toHaveLength(0)
   })
 })
